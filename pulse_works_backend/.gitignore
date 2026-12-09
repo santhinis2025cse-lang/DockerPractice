@@ -1,5 +1,8 @@
 # Dependencies
 node_modules/
+coverage/
+.vercel/
+*.log
 
 # Environment variables and local secrets
 .env

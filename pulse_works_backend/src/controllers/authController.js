@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
-import User from "../models/User.js";
+import { pool } from "../config/db.js";
 
 export const login = async (req, res) => {
   try {
@@ -8,34 +8,44 @@ export const login = async (req, res) => {
       .toLowerCase()
       .trim();
     const password = String(req.body.password || "");
-    const user = await User.findOne({ email });
+
+    const result = await pool.query(
+      `SELECT id, name, email, password_hash AS "passwordHash",
+              role, blocked
+       FROM users
+       WHERE email = $1
+       LIMIT 1`,
+      [email],
+    );
+
+    const user = result.rows[0];
 
     if (
       !user ||
       user.blocked ||
       !(await bcrypt.compare(password, user.passwordHash))
     ) {
-      return res.status(401).json({ message: "Invalid email or password" });
+      return res.status(401).json({
+        message: "Invalid email or password",
+      });
     }
 
-    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, {
+    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, {
       expiresIn: "1d",
     });
 
-    // Keep cookie authentication available for browser requests.
+    const isProduction = process.env.NODE_ENV === "production";
+
     res.cookie("pulseworks_token", token, {
       httpOnly: true,
-      sameSite: "lax",
-      secure: false,
+      sameSite: isProduction ? "none" : "lax",
+      secure: isProduction,
       maxAge: 86400000,
     });
 
-    // Header-based token delivery is disabled; authentication uses the cookie.
-    // res.setHeader("Authorization", `Bearer ${token}`);
-
     return res.status(200).json({
       user: {
-        id: user._id,
+        id: user.id,
         name: user.name,
         email: user.email,
         role: user.role,
@@ -43,25 +53,17 @@ export const login = async (req, res) => {
     });
   } catch (err) {
     console.error("Login failed:", err);
-    return res.status(500).json({ message: "Internal server error" });
+    return res.status(500).json({
+      message: "Internal server error",
+    });
   }
 };
 
 export const getCurrentUser = async (req, res) => {
-  try {
-    return res.status(200).json({ user: req.user });
-  } catch (err) {
-    console.error("Get current user failed:", err);
-    return res.status(500).json({ message: "Internal server error" });
-  }
+  return res.status(200).json({ user: req.user });
 };
 
 export const logout = async (req, res) => {
-  try {
-    res.clearCookie("pulseworks_token");
-    return res.status(200).json({ message: "Logged out" });
-  } catch (err) {
-    console.error("Logout failed:", err);
-    return res.status(500).json({ message: "Internal server error" });
-  }
+  res.clearCookie("pulseworks_token");
+  return res.status(200).json({ message: "Logged out" });
 };

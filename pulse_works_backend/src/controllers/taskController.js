@@ -1,83 +1,108 @@
-import Task from "../models/Task.js";
-import User from "../models/User.js";
-import mongoose from "mongoose";
+import { pool } from "../config/db.js";
 
 const validStatuses = ["pending", "in_progress", "completed"];
 const validPriorities = ["low", "medium", "high"];
 
-const getTaskPayload = (user) =>
-  user.role === "admin" ? {} : { assignedTo: user._id };
+const isValidUUID = (id) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    id,
+  );
 
-// Additional API: GET /api/tasks/recent returns the 5 newest visible tasks.
+const taskSelect = `
+  SELECT
+    t.id AS "_id",
+    t.title,
+    t.description,
+    t.priority,
+    t.status,
+    jsonb_build_object(
+      '_id', u.id,
+      'name', u.name,
+      'email', u.email
+    ) AS "assignedTo",
+    t.created_by AS "createdBy",
+    t.created_at AS "createdAt",
+    t.updated_at AS "updatedAt"
+  FROM tasks t
+  JOIN users u ON u.id = t.assigned_to
+`;
+
 export const getRecentTasks = async (req, res) => {
   try {
-    const tasks = await Task.find(getTaskPayload(req.user))
-      .populate("assignedTo", "name email")
-      .sort({ createdAt: -1 })
-      .limit(5)
-      .lean();
+    const result = await pool.query(
+      `${taskSelect}
+       WHERE ($1 = 'admin' OR t.assigned_to = $2)
+       ORDER BY t.created_at DESC
+       LIMIT 5`,
+      [req.user.role, req.user.id],
+    );
 
-    return res.status(200).json({ tasks });
+    return res.status(200).json({ tasks: result.rows });
   } catch (err) {
     console.error("Get recent tasks failed:", err);
     return res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// Additional API: GET /api/tasks/status/:status filters visible tasks by status.
 export const getTasksByStatus = async (req, res) => {
   try {
     if (!validStatuses.includes(req.params.status)) {
       return res.status(400).json({ message: "Invalid status" });
     }
 
-    const tasks = await Task.find({
-      ...getTaskPayload(req.user),
-      status: req.params.status,
-    })
-      .populate("assignedTo", "name email")
-      .sort({ createdAt: -1 })
-      .lean();
+    const result = await pool.query(
+      `${taskSelect}
+       WHERE t.status = $1
+       AND ($2 = 'admin' OR t.assigned_to = $3)
+       ORDER BY t.created_at DESC`,
+      [req.params.status, req.user.role, req.user.id],
+    );
 
-    return res.status(200).json({ tasks });
+    return res.status(200).json({ tasks: result.rows });
   } catch (err) {
     console.error("Get tasks by status failed:", err);
     return res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// Additional API: GET /api/tasks/priority/:priority filters visible tasks by priority.
 export const getTasksByPriority = async (req, res) => {
   try {
-    if (!validPriorities.includes(req.params.priority)) {
+    const priority = String(req.params.priority).toLowerCase();
+
+    if (!validPriorities.includes(priority)) {
       return res.status(400).json({ message: "Invalid priority" });
     }
 
-    const tasks = await Task.find({
-      ...getTaskPayload(req.user),
-      priority: req.params.priority,
-    })
-      .populate("assignedTo", "name email")
-      .sort({ createdAt: -1 })
-      .lean();
+    const result = await pool.query(
+      `${taskSelect}
+       WHERE t.priority = $1
+       AND ($2 = 'admin' OR t.assigned_to = $3)
+       ORDER BY t.created_at DESC`,
+      [priority, req.user.role, req.user.id],
+    );
 
-    return res.status(200).json({ tasks });
+    return res.status(200).json({ tasks: result.rows });
   } catch (err) {
     console.error("Get tasks by priority failed:", err);
     return res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// Additional API: GET /api/tasks/:id returns one task to its assignee or an admin.
 export const getTaskById = async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
+    const id = req.params.id;
+
+    if (!isValidUUID(id)) {
       return res.status(400).json({ message: "Invalid task ID" });
     }
 
-    const task = await Task.findById(req.params.id)
-      .populate("assignedTo", "name email")
-      .lean();
+    const result = await pool.query(
+      `${taskSelect}
+       WHERE t.id = $1`,
+      [id],
+    );
+
+    const task = result.rows[0];
 
     if (!task) {
       return res.status(404).json({ message: "Task not found" });
@@ -85,7 +110,7 @@ export const getTaskById = async (req, res) => {
 
     if (
       req.user.role !== "admin" &&
-      String(task.assignedTo?._id) !== String(req.user._id)
+      String(task.assignedTo?._id) !== String(req.user.id)
     ) {
       return res.status(403).json({ message: "Not allowed" });
     }
@@ -99,38 +124,36 @@ export const getTaskById = async (req, res) => {
 
 export const getTasks = async (req, res) => {
   try {
-    const taskPayload =
-      req.user.role === "admin" ? {} : { assignedTo: req.user._id };
-    const tasks = await Task.find(taskPayload)
-      .populate("assignedTo", "name email")
-      .sort({ createdAt: -1 })
-      .lean();
+    const result = await pool.query(
+      `${taskSelect}
+       WHERE ($1 = 'admin' OR t.assigned_to = $2)
+       ORDER BY t.created_at DESC`,
+      [req.user.role, req.user.id],
+    );
 
-    return res.status(200).json({ tasks });
+    return res.status(200).json({ tasks: result.rows });
   } catch (err) {
-    console.erroer("Get tasks failed:", err);
+    console.error("Get tasks failed:", err);
     return res.status(500).json({ message: "Internal server error" });
   }
 };
 
 export const getTaskStats = async (req, res) => {
   try {
-    const taskPayload =
-      req.user.role === "admin" ? {} : { assignedTo: req.user._id };
-
-    const [total, pending, inProgress, completed] = await Promise.all([
-      Task.countDocuments(taskPayload),
-      Task.countDocuments({ ...taskPayload, status: "pending" }),
-      Task.countDocuments({ ...taskPayload, status: "in_progress" }),
-      Task.countDocuments({ ...taskPayload, status: "completed" }),
-    ]);
+    const result = await pool.query(
+      `SELECT
+         COUNT(*)::int AS total,
+         COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+         COUNT(*) FILTER (WHERE status = 'in_progress')::int AS "inProgress",
+         COUNT(*) FILTER (WHERE status = 'completed')::int AS completed
+       FROM tasks
+       WHERE ($1 = 'admin' OR assigned_to = $2)`,
+      [req.user.role, req.user.id],
+    );
 
     return res.status(200).json({
       role: req.user.role,
-      total,
-      pending,
-      inProgress,
-      completed,
+      ...result.rows[0],
     });
   } catch (err) {
     console.error("Get task stats failed:", err);
@@ -140,29 +163,51 @@ export const getTaskStats = async (req, res) => {
 
 export const createTask = async (req, res) => {
   try {
-    const { title, description, priority, assignedTo } = req.body;
-    const assignedUserPayload = {
-      _id: assignedTo,
-      role: "member",
-      blocked: false,
-    };
-    const assignedUser = await User.findOne(assignedUserPayload)
-      .select("_id")
-      .lean();
+    const title = String(req.body.title || "").trim();
+    const description = String(req.body.description || "").trim();
+    const priority = String(req.body.priority || "medium").toLowerCase();
+    const assignedTo = req.body.assignedTo;
 
-    if (!assignedUser) {
-      return res.status(400).json({ message: "Valid active user required" });
+    if (!title || !description || !assignedTo) {
+      return res.status(400).json({
+        message: "Title, description and assigned user are required",
+      });
     }
 
-    const task = await Task.create({
-      title,
-      description,
-      priority,
-      assignedTo: assignedUser._id,
-      createdBy: req.user._id,
-    });
+    if (!validPriorities.includes(priority)) {
+      return res.status(400).json({ message: "Invalid priority" });
+    }
 
-    return res.status(201).json({ task });
+    if (!isValidUUID(assignedTo)) {
+      return res.status(400).json({ message: "Invalid assigned user ID" });
+    }
+
+    const userResult = await pool.query(
+      `SELECT id FROM users
+       WHERE id = $1 AND role = 'member' AND blocked = false`,
+      [assignedTo],
+    );
+
+    if (!userResult.rowCount) {
+      return res.status(400).json({
+        message: "Valid active user required",
+      });
+    }
+
+    const result = await pool.query(
+      `INSERT INTO tasks
+         (title, description, priority, assigned_to, created_by)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING
+          id AS "_id", title, description, priority, status,
+         assigned_to AS "assignedTo",
+         created_by AS "createdBy",
+         created_at AS "createdAt",
+         updated_at AS "updatedAt"`,
+      [title, description, priority, assignedTo, req.user.id],
+    );
+
+    return res.status(201).json({ task: result.rows[0] });
   } catch (err) {
     console.error("Create task failed:", err);
     return res.status(500).json({ message: "Internal server error" });
@@ -171,26 +216,51 @@ export const createTask = async (req, res) => {
 
 export const updateTaskStatus = async (req, res) => {
   try {
-    const task = await Task.findById(req.params.id);
+    const id = req.params.id;
+    const status = req.body.status;
+
+    if (!isValidUUID(id)) {
+      return res.status(400).json({ message: "Invalid task ID" });
+    }
+
+    if (!validStatuses.includes(status)) {
+      return res.status(400).json({ message: "Invalid status" });
+    }
+
+    const existing = await pool.query(
+      `SELECT id, assigned_to AS "assignedTo"
+       FROM tasks
+       WHERE id = $1`,
+      [id],
+    );
+
+    const task = existing.rows[0];
 
     if (!task) {
       return res.status(404).json({ message: "Task not found" });
     }
 
-    const isAdmin = req.user.role === "admin";
-    const isAssignedUser = String(task.assignedTo) === String(req.user._id);
-    if (!isAdmin && !isAssignedUser) {
+    if (
+      req.user.role !== "admin" &&
+      String(task.assignedTo) !== String(req.user.id)
+    ) {
       return res.status(403).json({ message: "Not allowed" });
     }
 
-    if (!validStatuses.includes(req.body.status)) {
-      return res.status(400).json({ message: "Invalid status" });
-    }
+    const result = await pool.query(
+      `UPDATE tasks
+       SET status = $1, updated_at = NOW()
+       WHERE id = $2
+       RETURNING
+          id AS "_id", title, description, priority, status,
+         assigned_to AS "assignedTo",
+         created_by AS "createdBy",
+         created_at AS "createdAt",
+         updated_at AS "updatedAt"`,
+      [status, id],
+    );
 
-    task.status = req.body.status;
-    await task.save();
-
-    return res.status(200).json({ task });
+    return res.status(200).json({ task: result.rows[0] });
   } catch (err) {
     console.error("Update task status failed:", err);
     return res.status(500).json({ message: "Internal server error" });
@@ -199,9 +269,18 @@ export const updateTaskStatus = async (req, res) => {
 
 export const deleteTask = async (req, res) => {
   try {
-    const task = await Task.findByIdAndDelete(req.params.id);
+    const id = req.params.id;
 
-    if (!task) {
+    if (!isValidUUID(id)) {
+      return res.status(400).json({ message: "Invalid task ID" });
+    }
+
+    const result = await pool.query(
+      `DELETE FROM tasks WHERE id = $1 RETURNING id`,
+      [id],
+    );
+
+    if (!result.rowCount) {
       return res.status(404).json({ message: "Task not found" });
     }
 
