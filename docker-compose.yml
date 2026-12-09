@@ -1,0 +1,42 @@
+services:
+  mongo:
+    image: mongo:8
+    volumes:
+      - pulseworks-mongo-data:/data/db
+    restart: unless-stopped
+    healthcheck:
+      test:
+        ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./pulse_works_backend
+    ports:
+      - "5002:5001"
+    env_file:
+      - ./pulse_works_backend/.env
+    environment:
+      MONGO_URI: mongodb://mongo:27017/pulseworks
+      PORT: 5001
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./pulse_works_frontend
+      args:
+        VITE_API_URL: http://localhost:5002/api
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  pulseworks-mongo-data:
+    external: true
